@@ -1,10 +1,13 @@
-# `uncorrupt-action` : GitHub Action
+# uncorrupt-action
 
-Scans supplementary spreadsheets in a repository for Excel-style gene-symbol corruption and gates the PR.
+**Catch Excel-mangled gene names in supplementary spreadsheets before they get merged.**
 
-## Usage
+Drops a check into any GitHub repository. On every pull request that touches a `.xlsx` / `.csv` / `.tsv`, scans the file for the corruption patterns documented by Ziemann 2016/2021 (`SEPT2` becomes `2-Sep`, RIKEN IDs become floats, etc.) and fails the check if anything high-confidence is found.
+
+## Use it
 
 ```yaml
+# .github/workflows/data-quality.yml
 name: data-quality
 on: [pull_request]
 
@@ -17,40 +20,38 @@ jobs:
         with:
           path: supplementary/
           recursive: true
-          fail-on: high  # high | mid | any | never
-      - name: Attach report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: uncorrupt-report
-          path: uncorrupt-report.json
+          fail-on: high   # block the PR on anything >= 0.95 confidence
 ```
+
+Result: every PR that introduces a corrupted supplementary file shows a red X. The reviewer sees the exact rows and what they should be. You merge the fix, not the broken file.
 
 ## Inputs
 
-| Input | Default | Description |
+| Input | Default | What it does |
 |---|---|---|
-| `path` | `.` | Folder (or single file) to scan |
+| `path` | `.` | Folder or single file to scan |
 | `recursive` | `true` | Walk subdirectories |
-| `fail-on` | `high` | `high` (≥0.95 conf), `mid` (≥0.30), `any`, or `never` |
-| `uncorrupt-version` | latest | Pin a specific PyPI version |
-| `output-json` | `uncorrupt-report.json` | Where to write the JSON report |
+| `fail-on` | `high` | `high` (block on >=0.95 confidence), `mid` (>=0.30), `any` (anything), `never` (report-only) |
+| `uncorrupt-version` | `latest` | Pin a specific PyPI version of the underlying detector |
+| `output-json` | `uncorrupt-report.json` | Where to write the structured report |
 
 ## Outputs
 
 | Output | Description |
 |---|---|
-| `report-path` | Path to the JSON audit report |
+| `report-path` | Path to the JSON audit report (attach as artifact for the reviewer) |
 | `files-flagged` | Count of files with at least one corruption flag |
-| `exit-code` | Final exit code (0 = clean, non-zero = fail-on threshold tripped) |
+| `exit-code` | `0` = clean, non-zero = `fail-on` threshold tripped |
 
-## What gets annotated on the PR
+## What appears on the PR
 
-When run on a `pull_request`, the action writes a Markdown table to `GITHUB_STEP_SUMMARY` listing every file with corruption flags, the high/mid count, and the kind tags (`gene-date`, `gene-date-serial`, `id-float`, `homoglyph`, …).
+A table in `GITHUB_STEP_SUMMARY` listing every file with flags, the high/medium count, and a one-line description per corruption type ("Date mistaken for gene name", "Excel-serial integer in gene column", etc.).
 
-## Marketplace publishing
+## See also
 
-This action is published at `shitcoinsherpa/uncorrupt-action` (separate repo from the main `uncorrupt` Python package). Releasing a new tag (e.g. `v1.2`) triggers an automatic Marketplace update via the action's own `release.yml`.
+- [`shitcoinsherpa/UnCorrupt`](https://github.com/shitcoinsherpa/UnCorrupt) : the Python package and Gradio UI
+- [HuggingFace Space](https://huggingface.co/spaces/Sherpa/uncorrupt) : try it in your browser without setting anything up
 
-To pin to a specific minor: `uses: shitcoinsherpa/uncorrupt-action@v1.2`.
-To always track v1 latest: `uses: shitcoinsherpa/uncorrupt-action@v1`.
+## License
+
+Apache-2.0.
