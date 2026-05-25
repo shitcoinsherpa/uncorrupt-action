@@ -1,0 +1,133 @@
+name: 'UnCorrupt'
+description: 'Detect Excel-style gene-symbol corruption in supplementary spreadsheets and gate the PR if any are flagged.'
+author: 'shitcoinsherpa'
+
+branding:
+  icon: 'alert-octagon'
+  color: 'red'
+
+inputs:
+  path:
+    description: 'Folder (or single file) to scan. Defaults to the repo root.'
+    required: false
+    default: '.'
+  recursive:
+    description: 'Scan recursively (true/false).'
+    required: false
+    default: 'true'
+  fail-on:
+    description: 'Exit non-zero if flags at or above this confidence are found. One of: high, mid, any, never.'
+    required: false
+    default: 'high'
+  uncorrupt-version:
+    description: 'PyPI version of uncorrupt to install. Defaults to the latest published release.'
+    required: false
+    default: ''
+  output-json:
+    description: 'Path to write the JSON audit report.'
+    required: false
+    default: 'uncorrupt-report.json'
+
+outputs:
+  report-path:
+    description: 'Path to the JSON audit report.'
+    value: ${{ steps.scan.outputs.report-path }}
+  files-flagged:
+    description: 'Count of files with at least one corruption flag.'
+    value: ${{ steps.scan.outputs.files-flagged }}
+  exit-code:
+    description: 'Final exit code (0 = clean / no fail, 1 = fail-on threshold tripped).'
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Set up Python 3.12
+      uses: actions/setup-python@v5
+      with:
+        python-version: '3.12'
+
+    - name: Install uncorrupt
+      shell: bash
+      run: |
+        if [ -z "${{ inputs.uncorrupt-version }}" ]; then
+          python -m pip install --upgrade pip uncorrupt
+        else
+          python -m pip install --upgrade pip "uncorrupt==${{ inputs.uncorrupt-version }}"
+        fi
+        uncorrupt --help >/dev/null
+
+    - name: Scan
+      id: scan
+      shell: bash
+      run: |
+        RECURSE_FLAG=""
+        if [ "${{ inputs.recursive }}" = "true" ]; then
+          RECURSE_FLAG="--recursive"
+        fi
+        set +e
+        uncorrupt audit "${{ inputs.path }}" $RECURSE_FLAG --json \
+          > "${{ inputs.output-json }}"
+        AUDIT_EXIT=$?
+        set -e
+
+        # Tally file count from JSON (lightweight, no jq dep needed)
+        FLAGGED=$(python -c "
+        import json
+        d = json.load(open('${{ inputs.output-json }}'))
+        n = sum(1 for v in d.values()
+                if isinstance(v, dict)
+                and (v.get('n_high_confidence', 0) > 0
+                     or v.get('n_mid_confidence', 0) > 0))
+        print(n)
+        ")
+        echo "files-flagged=$FLAGGED" >> "$GITHUB_OUTPUT"
+        echo "report-path=${{ inputs.output-json }}" >> "$GITHUB_OUTPUT"
+
+        # Decide final exit code
+        case "${{ inputs.fail-on }}" in
+          high)  EXIT_THRESHOLD=1 ;;
+          mid)   EXIT_THRESHOLD=2 ;;
+          any)   EXIT_THRESHOLD=1 ;;  # any non-zero counts
+          never) EXIT_THRESHOLD=99 ;;
+          *)     echo "::error::Unknown fail-on value '${{ inputs.fail-on }}'"; exit 3 ;;
+        esac
+
+        if [ "$AUDIT_EXIT" -ge "$EXIT_THRESHOLD" ] && [ "${{ inputs.fail-on }}" != "never" ]; then
+          echo "exit-code=$AUDIT_EXIT" >> "$GITHUB_OUTPUT"
+          echo "::error::UnCorrupt found corruption at the configured fail-on threshold."
+          exit "$AUDIT_EXIT"
+        fi
+
+        echo "exit-code=0" >> "$GITHUB_OUTPUT"
+
+    - name: Annotate PR with summary
+      if: ${{ always() && github.event_name == 'pull_request' }}
+      shell: bash
+      run: |
+        if [ -f "${{ inputs.output-json }}" ]; then
+          python <<'PY'
+        import json, os, sys
+        with open(os.environ["REPORT"]) as f:
+            d = json.load(f)
+        rows = []
+        for file, info in d.items():
+            if not isinstance(info, dict): continue
+            high = info.get("n_high_confidence", 0)
+            mid  = info.get("n_mid_confidence", 0)
+            if high or mid:
+                kinds = ", ".join(info.get("kinds", []))
+                rows.append(f"| `{file}` | {high} | {mid} | {kinds} |")
+        if not rows:
+            sys.exit(0)
+        summary_path = os.environ["GITHUB_STEP_SUMMARY"]
+        with open(summary_path, "a") as out:
+            out.write("## UnCorrupt audit\n\n")
+            out.write("| File | High-conf | Mid-conf | Kinds |\n")
+            out.write("|---|---:|---:|---|\n")
+            out.write("\n".join(rows))
+            out.write("\n\nSee the full JSON report attached as an artifact.\n")
+        PY
+        fi
+      env:
+        REPORT: ${{ inputs.output-json }}
